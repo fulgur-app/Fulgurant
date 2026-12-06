@@ -167,6 +167,34 @@ CAN_REGISTER=true
 | `PUID` | `1000` | User ID for file permissions |
 | `PGID` | `1000` | Group ID for file permissions |
 
+### HTTPS and post-quantum TLS
+
+Fulgurant serves plain HTTP and relies on a reverse proxy for HTTPS, so the proxy alone decides whether API calls, SSE streams and web sessions get a post-quantum key exchange. The Fulgur client offers the hybrid `X25519MLKEM768` group first; a proxy that does not support it silently falls back to classical `X25519`, which is exposed to "harvest now, decrypt later" attacks.
+
+Proxies that negotiate `X25519MLKEM768` by default:
+
+- **Caddy 2.10+** (recommended, the `caddy:2` Docker image)
+- **Traefik** built with Go 1.24+
+- **nginx** and **HAProxy** only when linked against OpenSSL 3.5+ (check the distribution package or image)
+
+A minimal Caddy configuration (`Caddyfile`), with the domain's DNS pointing to the host and ports 80 and 443 open:
+
+```caddyfile
+fulgurant.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+When Caddy runs in a container, `127.0.0.1` is the Caddy container itself: attach it to the same Docker network as Fulgurant and use `reverse_proxy fulgurant:3000` instead. Caddy obtains the certificate, sets `X-Forwarded-For` (used by `TRUST_PROXY_HEADERS=true`) and streams SSE responses without extra configuration.
+
+To verify the handshake (requires a local OpenSSL 3.5+, e.g. `brew install openssl@3` on macOS, whose system `openssl` is LibreSSL):
+
+```bash
+openssl s_client -connect fulgurant.example.com:443 -groups X25519MLKEM768 </dev/null 2>&1 | grep -i 'group'
+```
+
+The output should contain `Negotiated TLS1.3 group: X25519MLKEM768`. A handshake failure means the proxy does not support it.
+
 ## Database
 
 ### SQLite (default)
@@ -219,7 +247,7 @@ The server runs the following background tasks:
 **Production mode** (`IS_PROD=true`):
 
 - Emails sent via SMTP (requires email settings)
-- Secure session cookies (expects HTTPS via reverse proxy)
+- Secure session cookies (expects HTTPS via reverse proxy, see [HTTPS and post-quantum TLS](#https-and-post-quantum-tls))
 
 ## License
 
