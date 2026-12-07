@@ -3,7 +3,8 @@
 	"scripts": {
 		"tw:watch": "tailwindcss -i assets/css/input.css -o assets/css/output.css --watch",
 		"tw:build": "tailwindcss -i assets/css/input.css -o assets/css/output.css --minify",
-		"js:build": "esbuild assets/js/age_entry.js --bundle --minify --format=iife --global-name=age --target=es2020 --outfile=assets/js/age.min.js"
+		"js:build": "esbuild assets/js/age_entry.js --bundle --minify --format=iife --global-name=age --target=es2020 --outfile=assets/js/age.min.js",
+		"js:test": "node --test \"tests/js/**/*.test.mjs\""
 	},
 	"devDependencies": {
 		"@tailwindcss/cli": "4.3.0",

@@ -2,8 +2,9 @@
 //
 // Wire format matches the Fulgur client (sync/share/send.rs):
 //   base64( age_encrypt( gzip( utf8_text ) ) )
-// encrypted to each destination device's age X25519 public key, so the
-// server never sees the plaintext. Requires `age.min.js` (see `npm run js:build`).
+// encrypted to each destination device's age public key (X25519 "age1..." or
+// post-quantum hybrid "age1pq1..."), so the server never sees the plaintext.
+// Requires `age.min.js` (see `npm run js:build`).
 (function () {
   'use strict';
 

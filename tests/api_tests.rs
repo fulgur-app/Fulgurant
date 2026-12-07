@@ -1499,7 +1499,7 @@ async fn test_begin_returns_shares_and_updates_key() {
     .unwrap();
 
     let begin_payload = serde_json::json!({
-        "public_key": "age1testpublickeyfortesting"
+        "public_key": "age1xr7almdxwkquzyphd7cc28hfty8flw7t9tsdxyjkl48jmgez9feqvvs4s4"
     });
 
     let response = app
@@ -1519,7 +1519,7 @@ async fn test_begin_returns_shares_and_updates_key() {
     let device = device_repo.get_by_device_id(&dest_id).await.unwrap();
     assert_eq!(
         device.public_key.as_deref(),
-        Some("age1testpublickeyfortesting")
+        Some("age1xr7almdxwkquzyphd7cc28hfty8flw7t9tsdxyjkl48jmgez9feqvvs4s4")
     );
 }
 
@@ -1685,7 +1685,7 @@ async fn test_begin_v2_persists_public_key() {
     )
     .unwrap();
 
-    let begin_payload = serde_json::json!({ "public_key": "age1testpublickeyfortesting" });
+    let begin_payload = serde_json::json!({ "public_key": "age1xr7almdxwkquzyphd7cc28hfty8flw7t9tsdxyjkl48jmgez9feqvvs4s4" });
     app.server
         .post("/api/v2/begin")
         .add_header(AUTHORIZATION, bearer(&jwt))
@@ -1696,8 +1696,71 @@ async fn test_begin_v2_persists_public_key() {
     let device = device_repo.get_by_device_id(&device_id).await.unwrap();
     assert_eq!(
         device.public_key.as_deref(),
-        Some("age1testpublickeyfortesting")
+        Some("age1xr7almdxwkquzyphd7cc28hfty8flw7t9tsdxyjkl48jmgez9feqvvs4s4")
     );
+}
+
+#[tokio::test]
+async fn test_begin_v2_accepts_post_quantum_public_key() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "begin_v2_pq@test.com", "TestPassword1!").await;
+    let (device_id, _) = create_device_for_user(&app.pool, user_id, "Device").await;
+    let jwt = access_token::generate_access_token(
+        user_id,
+        device_id.clone(),
+        "Device".to_string(),
+        &app.jwt_secret,
+        900,
+    )
+    .unwrap();
+    let hybrid_recipient = include_str!("fixtures/age_pq_recipient.txt");
+
+    let response = app
+        .server
+        .post("/api/v2/begin")
+        .add_header(AUTHORIZATION, bearer(&jwt))
+        .json(&serde_json::json!({ "public_key": hybrid_recipient }))
+        .await;
+
+    response.assert_status_ok();
+    let device_repo = fulgurant::devices::DeviceRepository::new(app.pool.clone());
+    let device = device_repo.get_by_device_id(&device_id).await.unwrap();
+    assert_eq!(device.public_key.as_deref(), Some(hybrid_recipient));
+}
+
+#[tokio::test]
+async fn test_begin_rejects_invalid_public_key() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "begin_bad_key@test.com", "TestPassword1!").await;
+    let (device_id, _) = create_device_for_user(&app.pool, user_id, "Device").await;
+    let jwt = access_token::generate_access_token(
+        user_id,
+        device_id.clone(),
+        "Device".to_string(),
+        &app.jwt_secret,
+        900,
+    )
+    .unwrap();
+    let corrupted_checksum = "age1xr7almdxwkquzyphd7cc28hfty8flw7t9tsdxyjkl48jmgez9feqvvs4sq";
+
+    for (path, public_key) in [
+        ("/api/v2/begin", "age1testpublickeyfortesting"),
+        ("/api/v2/begin", corrupted_checksum),
+        ("/api/begin", "not an age key"),
+    ] {
+        let response = app
+            .server
+            .post(path)
+            .add_header(AUTHORIZATION, bearer(&jwt))
+            .json(&serde_json::json!({ "public_key": public_key }))
+            .expect_failure()
+            .await;
+        response.assert_status(StatusCode::BAD_REQUEST);
+    }
+
+    let device_repo = fulgurant::devices::DeviceRepository::new(app.pool.clone());
+    let device = device_repo.get_by_device_id(&device_id).await.unwrap();
+    assert!(device.public_key.is_none());
 }
 
 #[tokio::test]
