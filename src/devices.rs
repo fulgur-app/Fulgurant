@@ -70,7 +70,7 @@ pub struct Device {
     pub device_key_fast_hash: Option<String>, // SHA256 for fast lookup
     pub name: String,
     pub device_type: String,
-    pub public_key: Option<String>, // Age (X25519) public key uploaded by the client (format: "age1..."), nullable
+    pub public_key: Option<String>, // age public key uploaded by the client (X25519 "age1..." or post-quantum hybrid "age1pq1..."), nullable
     pub expires_at: OffsetDateTime,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -387,7 +387,7 @@ impl DeviceRepository {
     ///
     /// ### Arguments
     /// - `device_id`: The device ID (UUID)
-    /// - `public_key`: The device's age (X25519) public key, format "age1..."
+    /// - `public_key`: The device's age public key (X25519 "age1..." or post-quantum hybrid "age1pq1...")
     ///
     /// ### Returns
     /// - `Ok(())`: The result of the operation

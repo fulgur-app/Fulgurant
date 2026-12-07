@@ -1,5 +1,6 @@
 // src/api/handlers.rs
 use crate::{
+    age_recipient::validate_age_recipient,
     api::sse::{ChannelTag, ShareNotification},
     devices::Device,
     handlers::AppState,
@@ -554,6 +555,65 @@ pub async fn share_successful(
     }
 }
 
+/// Validate and store the calling device's age public key, if the client sent one
+///
+/// ### Arguments
+/// - `state`: The state of the application
+/// - `auth_user`: The authenticated user owning the device
+/// - `public_key`: The uploaded age recipient (empty means "no update")
+///
+/// ### Returns
+/// - `Ok(())`: The key was empty, or valid and stored
+/// - `Err((StatusCode::BAD_REQUEST, _))`: The key is not a supported age recipient
+/// - `Err((StatusCode::INTERNAL_SERVER_ERROR, _))`: The key could not be stored
+async fn store_device_public_key(
+    state: &AppState,
+    auth_user: &AuthenticatedUser,
+    public_key: &str,
+) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    if public_key.is_empty() {
+        return Ok(());
+    }
+    let kind = validate_age_recipient(public_key).map_err(|reason| {
+        tracing::warn!(
+            device_id = %auth_user.device_id,
+            user_id = auth_user.user.id,
+            key_len = public_key.len(),
+            "Rejected device public key: {reason}"
+        );
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "Invalid public key: expected an age X25519 (age1...) or post-quantum hybrid (age1pq1...) recipient".to_string(),
+            }),
+        )
+    })?;
+    if let Err(e) = state
+        .device_repository
+        .update_public_key(&auth_user.device_id, public_key.to_string())
+        .await
+    {
+        tracing::error!(
+            "Failed to update public key for device {}: {}",
+            auth_user.device_id,
+            e
+        );
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: "Failed to update public key".to_string(),
+            }),
+        ));
+    }
+    tracing::debug!(
+        "Updated {:?} public key for device {} (user: {})",
+        kind,
+        auth_user.device_id,
+        auth_user.user.id
+    );
+    Ok(())
+}
+
 /// POST /api/begin - Initial synchronization endpoint that updates the device's age public key and returns pending shares
 ///
 /// ### Deprecated
@@ -586,30 +646,7 @@ pub async fn begin(
         user_id = auth_user.user.id,
         "Deprecated endpoint POST /api/begin called; client should migrate to POST /api/v2/begin"
     );
-    if !payload.public_key.is_empty() {
-        if let Err(e) = state
-            .device_repository
-            .update_public_key(&auth_user.device_id, payload.public_key.clone())
-            .await
-        {
-            tracing::error!(
-                "Failed to update public key for device {}: {}",
-                auth_user.device_id,
-                e
-            );
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "Failed to update public key".to_string(),
-                }),
-            ));
-        }
-        tracing::debug!(
-            "Updated public key for device {} (user: {})",
-            auth_user.device_id,
-            auth_user.user.id
-        );
-    }
+    store_device_public_key(&state, &auth_user, &payload.public_key).await?;
     if let Err(e) = state
         .user_repository
         .update_last_activity(auth_user.user.id)
@@ -671,30 +708,7 @@ pub async fn begin_v2(
     Extension(auth_user): Extension<AuthenticatedUser>,
     Json(payload): Json<InitialSynchronizationPayload>,
 ) -> Result<Json<BeginV2Response>, (StatusCode, Json<ErrorResponse>)> {
-    if !payload.public_key.is_empty() {
-        if let Err(e) = state
-            .device_repository
-            .update_public_key(&auth_user.device_id, payload.public_key.clone())
-            .await
-        {
-            tracing::error!(
-                "Failed to update public key for device {}: {}",
-                auth_user.device_id,
-                e
-            );
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "Failed to update public key".to_string(),
-                }),
-            ));
-        }
-        tracing::debug!(
-            "Updated public key for device {} (user: {})",
-            auth_user.device_id,
-            auth_user.user.id
-        );
-    }
+    store_device_public_key(&state, &auth_user, &payload.public_key).await?;
     if let Err(e) = state
         .user_repository
         .update_last_activity(auth_user.user.id)

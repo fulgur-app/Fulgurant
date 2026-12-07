@@ -1,4 +1,5 @@
 pub mod access_token;
+pub mod age_recipient;
 pub mod api_key;
 pub mod argon2_executor;
 pub mod csp;

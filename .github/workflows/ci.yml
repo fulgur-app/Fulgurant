@@ -89,7 +89,8 @@ jobs:
         uses: actions/checkout@v6
 
       # The Rust tests do not need the built assets (served at runtime via
-      # ServeDir); this only checks that the CSS and JS bundles still build.
+      # ServeDir); this checks that the CSS and JS bundles still build and runs
+      # the JS tests against the freshly built age bundle.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -104,6 +105,9 @@ jobs:
 
       - name: Build JS bundle
         run: npm run js:build
+
+      - name: Run JS tests
+        run: npm run js:test
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
