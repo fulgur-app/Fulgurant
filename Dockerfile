@@ -14,9 +14,7 @@ FROM rust:1.100-alpine AS builder
 # Install build dependencies
 RUN apk add --no-cache \
     musl-dev \
-    pkgconfig \
-    openssl-dev \
-    openssl-libs-static
+    pkgconfig
 
 # Set working directory
 WORKDIR /build
@@ -46,7 +44,7 @@ RUN touch src/main.rs src/lib.rs && \
     cargo build --release --bin Fulgurant
 
 # Runtime stage
-FROM alpine:3.21
+FROM alpine:3.23
 
 # Install runtime dependencies
 RUN apk add --no-cache \
