@@ -1,4 +1,5 @@
-use axum::http::header::{HeaderName, HeaderValue};
+use axum::http::StatusCode;
+use axum::http::header::{COOKIE, HeaderName, HeaderValue};
 use axum_test::TestServer;
 use fulgurant::auth::handlers::hash_password_blocking;
 use fulgurant::db::DbPool;
@@ -171,6 +172,72 @@ pub async fn login(server: &TestServer, email: &str, password: &str) -> String {
         "unexpected login redirect target: {redirect}"
     );
     redirect
+}
+
+/// Log in as a user from a second browser, leaving the server's shared cookie jar untouched
+///
+/// ### Arguments
+/// - `server`: The test server instance
+/// - `email`: The user's email address
+/// - `password`: The user's plaintext password
+///
+/// ### Returns
+/// - `String`: The `Cookie` header value identifying the new session
+#[allow(dead_code)]
+pub async fn login_from_other_client(server: &TestServer, email: &str, password: &str) -> String {
+    let page = server
+        .get("/login")
+        .clear_cookies()
+        .do_not_save_cookies()
+        .await;
+    let anonymous_cookie = format!("id={}", page.cookie("id").value());
+    let response = server
+        .post("/login")
+        .clear_cookies()
+        .do_not_save_cookies()
+        .add_header(COOKIE, anonymous_cookie)
+        .add_header("x-csrf-token", extract_csrf_token(&page.text()))
+        .form(&LoginFormData { email, password })
+        .await;
+    assert!(
+        response.maybe_header("HX-Redirect").is_some(),
+        "login as {email} was rejected"
+    );
+    format!("id={}", response.cookie("id").value())
+}
+
+/// Assert that a session cookie still gives access to the dashboard
+///
+/// ### Arguments
+/// - `server`: The test server instance
+/// - `cookie`: The `Cookie` header value returned by `login_from_other_client`
+#[allow(dead_code)]
+pub async fn assert_session_active(server: &TestServer, cookie: &str) {
+    server
+        .get("/")
+        .clear_cookies()
+        .do_not_save_cookies()
+        .add_header(COOKIE, cookie)
+        .await
+        .assert_status_ok();
+}
+
+/// Assert that a session cookie no longer authenticates and is sent back to the login page
+///
+/// ### Arguments
+/// - `server`: The test server instance
+/// - `cookie`: The `Cookie` header value returned by `login_from_other_client`
+#[allow(dead_code)]
+pub async fn assert_session_revoked(server: &TestServer, cookie: &str) {
+    let response = server
+        .get("/")
+        .clear_cookies()
+        .do_not_save_cookies()
+        .add_header(COOKIE, cookie)
+        .expect_failure()
+        .await;
+    response.assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(response.header("location"), "/login");
 }
 
 /// Create an admin user and immediately log in as that admin

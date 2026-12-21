@@ -3,7 +3,10 @@ mod common;
 use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use common::{
-    auth_helpers::{create_verified_user, extract_csrf_token, login, login_as_admin},
+    auth_helpers::{
+        assert_session_active, assert_session_revoked, create_verified_user, extract_csrf_token,
+        login, login_as_admin, login_from_other_client,
+    },
     test_app::{TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES, TestApp},
 };
 use fulgurant::{
@@ -161,6 +164,174 @@ async fn test_can_demote_admin_when_multiple_exist() {
 
     response.assert_status_ok();
     assert!(response.text().contains("Role successfully changed"));
+}
+
+// ─────────────────────────────────────────────
+// POST /user/{id}/revoke-sessions
+// ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_revoke_sessions_signs_out_only_the_target_user() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    create_verified_user(&app.pool, "bystander@test.com", "Password123!").await;
+    let target = login_from_other_client(&app.server, "user@test.com", "Password123!").await;
+    let bystander =
+        login_from_other_client(&app.server, "bystander@test.com", "Password123!").await;
+    assert_session_active(&app.server, &target).await;
+    login_as_admin(&app.server, &app.pool).await;
+
+    let page = app.server.get("/admin").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let response = app
+        .server
+        .post(&format!("/user/{user_id}/revoke-sessions"))
+        .add_header(name, value)
+        .await;
+
+    response.assert_status_ok();
+    assert!(response.text().contains("user@test.com"));
+    assert_session_revoked(&app.server, &target).await;
+    assert_session_active(&app.server, &bystander).await;
+    app.server.get("/admin").await.assert_status_ok();
+}
+
+// ─────────────────────────────────────────────
+// POST /user/{id}/toggle-force-password-update
+// ─────────────────────────────────────────────
+
+/// Read the `force_password_update` flag stored for a user
+async fn force_password_update_flag(app: &TestApp, user_id: i32) -> bool {
+    let (flag,) = db_fetch_one!(
+        app.pool,
+        "SELECT force_password_update FROM users WHERE id = ?",
+        (bool,),
+        user_id
+    )
+    .unwrap();
+    flag
+}
+
+#[tokio::test]
+async fn test_enabling_force_password_update_revokes_sessions_and_gates_next_login() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    let target = login_from_other_client(&app.server, "user@test.com", "Password123!").await;
+    login_as_admin(&app.server, &app.pool).await;
+
+    let page = app.server.get("/admin").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    app.server
+        .post(&format!("/user/{user_id}/toggle-force-password-update"))
+        .add_header(name, value)
+        .await
+        .assert_status_ok();
+
+    assert!(force_password_update_flag(&app, user_id).await);
+    assert_session_revoked(&app.server, &target).await;
+    let redirect = login(&app.server, "user@test.com", "Password123!").await;
+    assert_eq!(redirect, "/force-password-update");
+}
+
+#[tokio::test]
+async fn test_disabling_force_password_update_clears_flag_and_keeps_sessions() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    login_as_admin(&app.server, &app.pool).await;
+    let page = app.server.get("/admin").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let toggle_path = format!("/user/{user_id}/toggle-force-password-update");
+    app.server
+        .post(&toggle_path)
+        .add_header(name.clone(), value.clone())
+        .await
+        .assert_status_ok();
+    login_from_other_client(&app.server, "user@test.com", "Password123!").await;
+
+    app.server
+        .post(&toggle_path)
+        .add_header(name, value)
+        .await
+        .assert_status_ok();
+
+    assert!(!force_password_update_flag(&app, user_id).await);
+    let remaining_sessions = fulgurant::session::SessionRepository::new(app.pool.clone())
+        .count_for_user(user_id)
+        .await
+        .unwrap();
+    assert_eq!(remaining_sessions, 1);
+}
+
+#[tokio::test]
+async fn test_toggle_force_password_update_unknown_user() {
+    let app = TestApp::new().await;
+    login_as_admin(&app.server, &app.pool).await;
+
+    let page = app.server.get("/admin").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let response = app
+        .server
+        .post("/user/999999/toggle-force-password-update")
+        .add_header(name, value)
+        .expect_failure()
+        .await;
+
+    response.assert_status(StatusCode::NOT_FOUND);
+}
+
+// ─────────────────────────────────────────────
+// Admin actions submitted by a regular user
+// ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_admin_actions_have_no_effect_for_regular_user() {
+    let app = TestApp::new().await;
+    let victim_id = create_verified_user(&app.pool, "victim@test.com", "Password123!").await;
+    create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    let victim = login_from_other_client(&app.server, "victim@test.com", "Password123!").await;
+    login(&app.server, "user@test.com", "Password123!").await;
+    let page = app.server.get("/settings").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let initial_limit = *app.max_file_size_bytes.read().await;
+
+    for path in [
+        format!("/user/{victim_id}/revoke-sessions"),
+        format!("/user/{victim_id}/toggle-force-password-update"),
+        "/admin/settings/max-file-size".to_string(),
+    ] {
+        app.server
+            .post(&path)
+            .add_header(name.clone(), value.clone())
+            .form(&[("max_file_size_kb", "2048")])
+            .expect_failure()
+            .await;
+    }
+
+    assert_session_active(&app.server, &victim).await;
+    assert!(!force_password_update_flag(&app, victim_id).await);
+    assert_eq!(*app.max_file_size_bytes.read().await, initial_limit);
+}
+
+#[tokio::test]
+async fn test_max_file_size_below_minimum_is_raised_to_one_kilobyte() {
+    let app = TestApp::new().await;
+    login_as_admin(&app.server, &app.pool).await;
+
+    let page = app.server.get("/settings").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    app.server
+        .post("/admin/settings/max-file-size")
+        .add_header(name, value)
+        .form(&[("max_file_size_kb", "0")])
+        .await
+        .assert_status_ok();
+
+    assert_eq!(*app.max_file_size_bytes.read().await, Some(1024));
+    let stored = fulgurant::settings::SettingsRepository::new(app.pool.clone())
+        .get_max_file_size_bytes()
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(1024));
 }
 
 // ─────────────────────────────────────────────
