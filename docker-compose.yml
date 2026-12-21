@@ -92,6 +92,7 @@ services:
       resources:
         limits:
           cpus: '1.0'
+          # The recommended maximum share size shown in the admin settings is 1/8 of this value
           memory: 512M
         reservations:
           cpus: '0.5'

@@ -11,13 +11,14 @@ use crate::{
     auth::handlers::hash_password,
     errors::AppError,
     handlers::AppState,
-    session, templates,
+    session,
+    settings::ABSOLUTE_MAX_FILE_SIZE_BYTES,
+    templates,
     users::MAX_NAME_LEN,
     utils::{generate_valid_password, is_valid_email, normalize_email},
 };
 
 const MIN_MAX_FILE_SIZE_BYTES: u64 = 1_024; // 1 KB
-const MAX_MAX_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024 * 1024; // 10 GB
 
 #[derive(Deserialize)]
 pub struct UserSearchParams {
@@ -456,7 +457,7 @@ pub async fn create_user_from_admin(
 
 #[derive(Deserialize)]
 pub struct UpdateMaxFileSizeRequest {
-    no_limit: Option<String>,
+    automatic: Option<String>,
     max_file_size_kb: Option<u64>,
 }
 
@@ -465,7 +466,7 @@ pub struct UpdateMaxFileSizeRequest {
 /// ### Arguments
 /// - `state`: The state of the application
 /// - `session`: The session
-/// - `request`: The form data (`no_limit` checkbox and `max_file_size_kb` number)
+/// - `request`: The form data (`automatic` checkbox and `max_file_size_kb` number)
 ///
 /// ### Returns
 /// - `Ok(Html<String>)`: The updated settings partial as formatted HTML
@@ -476,13 +477,13 @@ pub async fn update_max_file_size(
     Form(request): Form<UpdateMaxFileSizeRequest>,
 ) -> Result<Html<String>, AppError> {
     let _user_id = session::get_session_user_id(&session).await?;
-    let new_value: Option<u64> = if request.no_limit.as_deref() == Some("on") {
+    let new_value: Option<u64> = if request.automatic.as_deref() == Some("on") {
         None
     } else {
         let kb = request.max_file_size_kb.unwrap_or(1024);
         let kb = kb.clamp(
             MIN_MAX_FILE_SIZE_BYTES / 1024,
-            MAX_MAX_FILE_SIZE_BYTES / 1024,
+            ABSOLUTE_MAX_FILE_SIZE_BYTES / 1024,
         );
         Some(kb * 1024)
     };
@@ -496,9 +497,13 @@ pub async fn update_max_file_size(
     *state.max_file_size_bytes.write().await = new_value;
     tracing::info!(
         "Admin updated max file size to {:?}",
-        new_value.map_or_else(|| "no limit".to_string(), |b| format!("{b} bytes"))
+        new_value.map_or_else(|| "automatic".to_string(), |b| format!("{b} bytes"))
     );
-    let max_file_size_kb = new_value.map(|b| b / 1024);
-    let template = templates::MaxFileSizeUpdateSuccessTemplate { max_file_size_kb };
+    let template = templates::MaxFileSizeUpdateSuccessTemplate {
+        max_file_size: templates::MaxFileSizeContext::new(
+            new_value,
+            state.recommended_max_file_size_bytes,
+        ),
+    };
     Ok(Html(template.render()?))
 }

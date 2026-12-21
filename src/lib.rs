@@ -54,21 +54,16 @@ const SHARE_BODY_OVERHEAD_BYTES: u64 = 4096;
 /// Build the request-body limit layer for the `/api/share` endpoint.
 ///
 /// ### Arguments
-/// - `max_content_bytes`: The configured share content limit, or `None` for "no limit"
+/// - `max_content_bytes`: The effective share content limit
 ///
 /// ### Returns
-/// - `DefaultBodyLimit`: The body-limit layer (a concrete cap, or disabled)
-fn share_body_limit(max_content_bytes: Option<u64>) -> DefaultBodyLimit {
-    match max_content_bytes {
-        Some(content) => {
-            let with_margin = content
-                .saturating_mul(4)
-                .saturating_div(3)
-                .saturating_add(SHARE_BODY_OVERHEAD_BYTES);
-            DefaultBodyLimit::max(usize::try_from(with_margin).unwrap_or(usize::MAX))
-        }
-        None => DefaultBodyLimit::disable(),
-    }
+/// - `DefaultBodyLimit`: The body-limit layer
+fn share_body_limit(max_content_bytes: u64) -> DefaultBodyLimit {
+    let with_margin = max_content_bytes
+        .saturating_mul(4)
+        .saturating_div(3)
+        .saturating_add(SHARE_BODY_OVERHEAD_BYTES);
+    DefaultBodyLimit::max(usize::try_from(with_margin).unwrap_or(usize::MAX))
 }
 
 /// Apply the share request-body limit using the current admin setting, read per request
@@ -86,7 +81,7 @@ async fn limit_share_body(
     request: Request,
     next: Next,
 ) -> Response {
-    let max_content_bytes = *state.max_file_size_bytes.read().await;
+    let max_content_bytes = state.effective_max_file_size_bytes().await;
     let Ok(response) = share_body_limit(max_content_bytes)
         .layer(next)
         .call(request)

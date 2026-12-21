@@ -1,11 +1,11 @@
 mod common;
 
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
 use common::{
     api_helpers::{create_device_for_user, get_jwt_token, setup_api_user},
     auth_helpers::create_verified_user,
-    test_app::TestApp,
+    test_app::{TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES, TestApp},
 };
 use fulgur_common::api::{
     devices::DevicesResponse,
@@ -759,6 +759,37 @@ async fn test_share_file_honors_limit_raised_at_runtime() {
         .await;
 
     response.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_share_file_automatic_limit_uses_recommended_size() {
+    let app = TestApp::new().await;
+    let (_user_id, _device_id, jwt) = setup_api_user(&app.pool, &app.jwt_secret).await;
+    *app.max_file_size_bytes.write().await = None;
+
+    let devices: DevicesResponse = app
+        .server
+        .get("/api/devices")
+        .add_header(AUTHORIZATION, bearer(&jwt))
+        .await
+        .json();
+    assert_eq!(
+        devices.max_file_size_bytes,
+        Some(TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES)
+    );
+
+    // Above the limit even with the body-limit margin for JSON overhead
+    let body_size = usize::try_from(TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES).unwrap() * 3 / 2;
+    let response = app
+        .server
+        .post("/api/share")
+        .add_header(AUTHORIZATION, bearer(&jwt))
+        .add_header(CONTENT_TYPE, "application/json")
+        .bytes(vec![b' '; body_size].into())
+        .expect_failure()
+        .await;
+
+    response.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

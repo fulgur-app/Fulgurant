@@ -1,7 +1,7 @@
 use dotenvy::dotenv;
 use fulgurant::{
     api, database_backup, db, devices, handlers, logging, mail, session, settings, shares, users,
-    verification_code,
+    utils, verification_code,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::{
@@ -290,10 +290,22 @@ async fn main() -> anyhow::Result<()> {
     );
     let session_repository = session::SessionRepository::new(pool.clone());
     let max_file_size_bytes = settings_repository.get_max_file_size_bytes().await?;
+    let memory_limit_bytes = settings::detect_memory_limit_bytes();
+    let recommended_max_file_size_bytes = settings::recommended_max_file_size(memory_limit_bytes);
+    let effective_max_file_size_bytes =
+        settings::effective_max_file_size(max_file_size_bytes, recommended_max_file_size_bytes);
     tracing::info!(
-        "Max file size for sharing: {}",
-        max_file_size_bytes.map_or_else(|| "no limit".to_string(), |b| format!("{b} bytes"))
+        "Max file size for sharing: {} (configured: {}, recommended: {}, detected memory limit: {})",
+        utils::format_bytes(effective_max_file_size_bytes),
+        max_file_size_bytes.map_or_else(|| "automatic".to_string(), utils::format_bytes),
+        utils::format_bytes(recommended_max_file_size_bytes),
+        memory_limit_bytes.map_or_else(|| "none".to_string(), utils::format_bytes)
     );
+    if effective_max_file_size_bytes > recommended_max_file_size_bytes {
+        tracing::warn!(
+            "The maximum share file size is above the recommended value: large uploads may exhaust the server's memory"
+        );
+    }
     let shutdown_token = CancellationToken::new();
     let app_state = handlers::AppState {
         device_repository,
@@ -315,6 +327,7 @@ async fn main() -> anyhow::Result<()> {
         jwt_secret,
         jwt_expiry_seconds,
         max_file_size_bytes: Arc::new(tokio::sync::RwLock::new(max_file_size_bytes)),
+        recommended_max_file_size_bytes,
         shutdown_token: shutdown_token.clone(),
     };
     tracing::info!("Max devices per user: {}", app_state.max_devices_per_user);

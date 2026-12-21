@@ -21,9 +21,7 @@
 			<form
 				id="new-share-form"
 				novalidate
-				{% if let Some(max_file_size_bytes) = max_file_size_bytes %}
 				data-max-bytes="{{ max_file_size_bytes }}"
-				{% endif %}
 			>
 				<h3 class="card-title">File</h3>
 				<label
@@ -37,8 +35,7 @@
 							Drop a text file here, or <span class="link link-primary">browse</span>
 						</p>
 						<p class="mt-1 text-sm text-base-content/60">
-							Anything Fulgur can open: plain text or code{% if let Some(limit) =
-							max_file_size_display %}, up to {{ limit }}{% endif %}.
+							Anything Fulgur can open: plain text or code, up to {{ max_file_size_display }}.
 						</p>
 					</div>
 					<div id="file-readout" class="text-left" hidden>
