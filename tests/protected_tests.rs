@@ -4,14 +4,17 @@ use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use common::{
     api_helpers::{create_device_for_user, get_jwt_token},
-    auth_helpers::{create_verified_user, extract_csrf_token, login},
+    auth_helpers::{
+        assert_session_active, assert_session_revoked, create_verified_user, extract_csrf_token,
+        login, login_from_other_client,
+    },
     test_app::{TestApp, TestAppOptions},
 };
 use fulgur_common::api::{shares::ShareFileResponse, sync::ErrorResponse};
 use fulgurant::{
     api_key::hash_api_key_fast,
     db::DbPool,
-    db_execute, db_fetch_one,
+    db_execute, db_execute_dual, db_fetch_one,
     devices::{DeviceRepository, WEB_DEVICE_NAME, WEB_DEVICE_TYPE},
     shares::{CreateShare, SHARE_VALIDITY_DAYS, ShareRepository},
     verification_code::VerificationCodeRepository,
@@ -29,6 +32,11 @@ struct CreateDeviceFormData<'a> {
 struct UpdateDeviceFormData<'a> {
     name: &'a str,
     device_type: &'a str,
+}
+
+#[derive(Serialize)]
+struct RenewDeviceFormData {
+    api_key_lifetime: i64,
 }
 
 #[derive(Serialize)]
@@ -454,6 +462,103 @@ async fn test_delete_other_users_device_forbidden() {
 }
 
 // ─────────────────────────────────────────────
+// GET and POST /device/{id}/renew
+// ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_renew_device_extends_expiry_by_lifetime() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    login(&app.server, "user@test.com", "Password123!").await;
+    let (device_uuid, _) = create_device_for_user(&app.pool, user_id, "My Device").await;
+    let device_repo = DeviceRepository::new(app.pool.clone());
+    let device = device_repo.get_by_device_id(&device_uuid).await.unwrap();
+    let renew_path = format!("/device/{}/renew", device.id);
+
+    let form = app.server.get(&renew_path).await;
+    form.assert_status_ok();
+    assert!(form.text().contains("api_key_lifetime"));
+
+    let page = app.server.get("/").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let response = app
+        .server
+        .post(&renew_path)
+        .add_header(name, value)
+        .form(&RenewDeviceFormData {
+            api_key_lifetime: 30,
+        })
+        .await;
+
+    response.assert_status_ok();
+    assert!(response.text().contains("My Device"));
+    let renewed = device_repo.get_by_id(device.id).await.unwrap();
+    assert_eq!(
+        renewed.expires_at - device.expires_at,
+        time::Duration::days(30)
+    );
+}
+
+#[tokio::test]
+async fn test_renew_device_rejects_invalid_lifetimes() {
+    let app = TestApp::new().await;
+    let user_id = create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    login(&app.server, "user@test.com", "Password123!").await;
+    let (device_uuid, _) = create_device_for_user(&app.pool, user_id, "My Device").await;
+    let device_repo = DeviceRepository::new(app.pool.clone());
+    let device = device_repo.get_by_device_id(&device_uuid).await.unwrap();
+    let page = app.server.get("/").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+
+    for api_key_lifetime in [-30, 0, 31, i64::MAX] {
+        let response = app
+            .server
+            .post(&format!("/device/{}/renew", device.id))
+            .add_header(name.clone(), value.clone())
+            .form(&RenewDeviceFormData { api_key_lifetime })
+            .expect_failure()
+            .await;
+
+        response.assert_status(StatusCode::BAD_REQUEST);
+        assert!(response.text().contains("Invalid API key lifetime"));
+    }
+
+    let unchanged = device_repo.get_by_id(device.id).await.unwrap();
+    assert_eq!(unchanged.expires_at, device.expires_at);
+}
+
+#[tokio::test]
+async fn test_renew_other_users_device_forbidden() {
+    let app = TestApp::new().await;
+    create_verified_user(&app.pool, "attacker@test.com", "Password123!").await;
+    let victim_id = create_verified_user(&app.pool, "victim@test.com", "Password123!").await;
+    let (device_uuid, _) = create_device_for_user(&app.pool, victim_id, "Victim Device").await;
+    let device_repo = DeviceRepository::new(app.pool.clone());
+    let device = device_repo.get_by_device_id(&device_uuid).await.unwrap();
+    let renew_path = format!("/device/{}/renew", device.id);
+    login(&app.server, "attacker@test.com", "Password123!").await;
+
+    let form = app.server.get(&renew_path).expect_failure().await;
+    form.assert_status(StatusCode::FORBIDDEN);
+
+    let page = app.server.get("/").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let response = app
+        .server
+        .post(&renew_path)
+        .add_header(name, value)
+        .form(&RenewDeviceFormData {
+            api_key_lifetime: 30,
+        })
+        .expect_failure()
+        .await;
+
+    response.assert_status(StatusCode::FORBIDDEN);
+    let unchanged = device_repo.get_by_id(device.id).await.unwrap();
+    assert_eq!(unchanged.expires_at, device.expires_at);
+}
+
+// ─────────────────────────────────────────────
 // DELETE /share/{id}
 // ─────────────────────────────────────────────
 
@@ -803,6 +908,157 @@ async fn replace_email_change_code(pool: &DbPool, email: &str, code: &str) {
         )
         .await
         .unwrap();
+}
+
+/// Submit email-change step 1 with the right password and return the response body
+async fn post_update_email(app: &TestApp, csrf: &str, email: &str) -> String {
+    let (name, value) = csrf_header(csrf);
+    app.server
+        .post("/settings/update-email")
+        .add_header(name, value)
+        .form(&UpdateEmailFormData {
+            email,
+            current_password: "Password123!",
+        })
+        .await
+        .text()
+}
+
+/// Submit an email-change verification code and return the response body
+async fn post_verify_email_change(app: &TestApp, csrf: &str, email: &str, code: &str) -> String {
+    let (name, value) = csrf_header(csrf);
+    app.server
+        .post("/settings/verify-email-change")
+        .add_header(name, value)
+        .form(&VerifyEmailChangeFormData { email, code })
+        .await
+        .text()
+}
+
+/// Log in as `user@test.com` with a pending change to `new@test.com` whose code is `123456`
+///
+/// ### Arguments
+/// - `app`: The test application
+///
+/// ### Returns
+/// - `(i32, String)`: The user's ID and the CSRF token of their session
+async fn start_email_change(app: &TestApp) -> (i32, String) {
+    let user_id = create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    login(&app.server, "user@test.com", "Password123!").await;
+    let page = app.server.get("/settings").await;
+    let csrf = extract_csrf_token(&page.text());
+    let body = post_update_email(app, &csrf, "new@test.com").await;
+    assert!(body.contains("Check your email"));
+    replace_email_change_code(&app.pool, "new@test.com", "123456").await;
+    (user_id, csrf)
+}
+
+/// Read the email address stored for a user
+async fn stored_email(pool: &DbPool, user_id: i32) -> String {
+    let (email,) = db_fetch_one!(
+        pool,
+        "SELECT email FROM users WHERE id = ?",
+        (String,),
+        user_id
+    )
+    .unwrap();
+    email
+}
+
+#[tokio::test]
+async fn test_update_email_rejects_invalid_or_taken_address() {
+    let app = TestApp::new().await;
+    create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    create_verified_user(&app.pool, "taken@test.com", "Password123!").await;
+    login(&app.server, "user@test.com", "Password123!").await;
+    let page = app.server.get("/settings").await;
+    let csrf = extract_csrf_token(&page.text());
+
+    let invalid = post_update_email(&app, &csrf, "not-an-email").await;
+    let taken = post_update_email(&app, &csrf, "Taken@Test.com").await;
+
+    assert!(invalid.contains("Invalid email format"));
+    assert!(taken.contains("This email is already registered"));
+    let (pending_codes,) =
+        db_fetch_one!(app.pool, "SELECT COUNT(*) FROM verification_codes", (i64,)).unwrap();
+    assert_eq!(pending_codes, 0);
+}
+
+#[tokio::test]
+async fn test_verify_email_change_wrong_codes_lock_the_request() {
+    let app = TestApp::new().await;
+    let (user_id, csrf) = start_email_change(&app).await;
+
+    let first = post_verify_email_change(&app, &csrf, "new@test.com", "000000").await;
+    let second = post_verify_email_change(&app, &csrf, "new@test.com", "000000").await;
+    let third = post_verify_email_change(&app, &csrf, "new@test.com", "000000").await;
+    let correct_but_locked = post_verify_email_change(&app, &csrf, "new@test.com", "123456").await;
+
+    assert!(first.contains("2 attempts remaining"));
+    assert!(second.contains("1 attempts remaining"));
+    assert!(third.contains("Too many failed attempts"));
+    assert!(correct_but_locked.contains("Too many failed attempts"));
+    assert_eq!(stored_email(&app.pool, user_id).await, "user@test.com");
+}
+
+#[tokio::test]
+async fn test_verify_email_change_rejects_expired_code() {
+    let app = TestApp::new().await;
+    let (user_id, csrf) = start_email_change(&app).await;
+    let past = time::OffsetDateTime::now_utc().unix_timestamp() - 60;
+    db_execute_dual!(
+        app.pool,
+        sqlite: "UPDATE verification_codes SET expires_at = ? WHERE email = ?",
+        postgres: "UPDATE verification_codes SET expires_at = to_timestamp($1) WHERE email = $2",
+        past,
+        "new@test.com"
+    )
+    .unwrap();
+
+    let body = post_verify_email_change(&app, &csrf, "new@test.com", "123456").await;
+
+    assert!(body.contains("Verification code has expired"));
+    assert_eq!(stored_email(&app.pool, user_id).await, "user@test.com");
+}
+
+#[tokio::test]
+async fn test_verify_email_change_rejects_address_taken_since_step_1() {
+    let app = TestApp::new().await;
+    let (user_id, csrf) = start_email_change(&app).await;
+    create_verified_user(&app.pool, "new@test.com", "Password123!").await;
+
+    let body = post_verify_email_change(&app, &csrf, "new@test.com", "123456").await;
+
+    assert!(body.contains("This email is already registered"));
+    assert_eq!(stored_email(&app.pool, user_id).await, "user@test.com");
+}
+
+// ─────────────────────────────────────────────
+// POST /settings/sign-out-everywhere
+// ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_sign_out_everywhere_keeps_current_session_and_other_users() {
+    let app = TestApp::new().await;
+    create_verified_user(&app.pool, "user@test.com", "Password123!").await;
+    create_verified_user(&app.pool, "bystander@test.com", "Password123!").await;
+    let other_browser = login_from_other_client(&app.server, "user@test.com", "Password123!").await;
+    let bystander =
+        login_from_other_client(&app.server, "bystander@test.com", "Password123!").await;
+    login(&app.server, "user@test.com", "Password123!").await;
+    assert_session_active(&app.server, &other_browser).await;
+
+    let page = app.server.get("/settings").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    app.server
+        .post("/settings/sign-out-everywhere")
+        .add_header(name, value)
+        .await
+        .assert_status_ok();
+
+    assert_session_revoked(&app.server, &other_browser).await;
+    assert_session_active(&app.server, &bystander).await;
+    app.server.get("/settings").await.assert_status_ok();
 }
 
 // ─────────────────────────────────────────────
