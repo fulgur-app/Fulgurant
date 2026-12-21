@@ -27,12 +27,6 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
-  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-  BRANCH: ${{ github.ref_name }}
-  COMMIT_SHA: ${{ github.sha }}
-  ACTOR: ${{ github.actor }}
-  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   fmt:
@@ -216,8 +210,6 @@ jobs:
     name: Coverage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      percentage: ${{ steps.cov_summary.outputs.percentage }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -239,8 +231,11 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
+      # Run once, then build both reports from the same profile data.
       - name: Run tests with coverage
-        run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
+        run: |
+          cargo llvm-cov --all-features --workspace --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v6
@@ -249,12 +244,18 @@ jobs:
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
-      - name: Generate coverage summary
-        id: cov_summary
+      # Shown on the run's summary page: as an annotation and in the job summary.
+      - name: Report coverage
         run: |
           COVERAGE=$(awk -F: '/^LF:/{lf+=$2} /^LH:/{lh+=$2} END{if(lf>0) printf "%.2f", (lh/lf)*100; else print "0.00"}' lcov.info)
-          echo "percentage=$COVERAGE" >> $GITHUB_OUTPUT
-          echo "Coverage: $COVERAGE%"
+          echo "::notice title=Line coverage::${COVERAGE}%"
+          {
+            echo "## Line coverage: ${COVERAGE}%"
+            echo
+            echo '```'
+            cargo llvm-cov report --summary-only | sed -n '1,2p;$p'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # Aggregator job named "CI" so branch protection can require a single stable
   # status check instead of every individual job. Fails if any gate job failed;
@@ -283,88 +284,3 @@ jobs:
             fi
           done
           exit $failed
-
-  # Single aggregated Telegram notification for the whole workflow run.
-  notify:
-    name: Telegram notification
-    needs: [fmt, clippy, test, test-postgres, warm-test-cache, warm-clippy-cache, coverage]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-
-      - name: Compose and send notification
-        env:
-          FMT: ${{ needs.fmt.result }}
-          CLIPPY: ${{ needs.clippy.result }}
-          TEST: ${{ needs.test.result }}
-          TEST_POSTGRES: ${{ needs.test-postgres.result }}
-          WARM_TEST_CACHE: ${{ needs.warm-test-cache.result }}
-          WARM_CLIPPY_CACHE: ${{ needs.warm-clippy-cache.result }}
-          COVERAGE: ${{ needs.coverage.result }}
-          COVERAGE_PCT: ${{ needs.coverage.outputs.percentage }}
-        run: |
-          # Determine overall status: failure > cancelled > success.
-          STATUS="success"
-          for result in "$FMT" "$CLIPPY" "$TEST" "$TEST_POSTGRES" "$WARM_TEST_CACHE" "$WARM_CLIPPY_CACHE" "$COVERAGE"; do
-            if [ "$result" = "failure" ]; then
-              STATUS="failure"
-            elif [ "$result" = "cancelled" ] && [ "$STATUS" != "failure" ]; then
-              STATUS="cancelled"
-            fi
-          done
-
-          # Stay silent on concurrency-cancelled runs; the superseding run will notify.
-          if [ "$STATUS" = "cancelled" ]; then
-            echo "Run cancelled, skipping notification"
-            exit 0
-          fi
-
-          # Per-job summary line, omitting jobs that did not run.
-          SUMMARY=""
-          for entry in "fmt:$FMT" "clippy:$CLIPPY" "test:$TEST" "test-postgres:$TEST_POSTGRES" "warm-test-cache:$WARM_TEST_CACHE" "warm-clippy-cache:$WARM_CLIPPY_CACHE" "coverage:$COVERAGE"; do
-            name="${entry%%:*}"
-            result="${entry#*:}"
-            case "$result" in
-              success) SUMMARY="${SUMMARY}${name} ✅ · " ;;
-              failure) SUMMARY="${SUMMARY}${name} ❌ · " ;;
-            esac
-          done
-          SUMMARY="${SUMMARY% · }"
-
-          if [ -z "$SUMMARY" ]; then
-            echo "No jobs ran, skipping notification"
-            exit 0
-          fi
-
-          if [ "$STATUS" = "success" ]; then
-            ICON="✅"
-            TITLE="Fulgurant CI - Build Passed"
-          else
-            ICON="❌"
-            TITLE="Fulgurant CI - Build Failed"
-          fi
-
-          # Main-only extra: coverage percentage.
-          EXTRAS=""
-          if [ -n "$COVERAGE_PCT" ]; then
-            EXTRAS="${EXTRAS}
-          Coverage: *${COVERAGE_PCT}%*"
-          fi
-          COMMIT_MSG=$(git log --format=%s -1 | tr '`' "'" | head -c 80)
-
-          MESSAGE="${ICON} *${TITLE}*
-
-          ${SUMMARY}${EXTRAS}
-
-          *Branch:* \`${BRANCH}\`
-          *Commit:* \`${COMMIT_SHA:0:7}\` - ${COMMIT_MSG}
-          *Author:* ${ACTOR}
-
-          [View Run](${RUN_URL})"
-
-          jq -n --arg chat_id "$TELEGRAM_CHAT_ID" --arg text "$MESSAGE" \
-            '{chat_id: $chat_id, text: $text, parse_mode: "Markdown", disable_web_page_preview: true}' |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -H "Content-Type: application/json" -d @-

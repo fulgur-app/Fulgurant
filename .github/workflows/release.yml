@@ -7,11 +7,6 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
-  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-  COMMIT_SHA: ${{ github.sha }}
-  ACTOR: ${{ github.actor }}
-  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   validate:
@@ -40,10 +35,6 @@ jobs:
     name: Build and Push Docker Image
     needs: validate
     runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ needs.validate.outputs.version }}
-      IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/fulgurant
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -71,45 +62,3 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/fulgurant:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Telegram notification - Success
-        if: success()
-        run: |
-          COMMIT_MSG=$(git log --format=%s -1 | tr '`' "'" | head -c 80)
-
-          MESSAGE="📦 *Fulgurant Release v${VERSION} - Published*
-
-          Docker image pushed to DockerHub (amd64 + arm64)
-          Tags: \`${IMAGE}:${VERSION}\` + \`${IMAGE}:latest\`
-
-          *Tag:* \`v${VERSION}\`
-          *Commit:* \`${COMMIT_SHA:0:7}\` — ${COMMIT_MSG}
-          *Author:* ${ACTOR}
-
-          [View on DockerHub](https://hub.docker.com/r/${IMAGE}/tags)
-          [View Run](${RUN_URL})"
-
-          jq -n --arg chat_id "$TELEGRAM_CHAT_ID" --arg text "$MESSAGE" \
-            '{chat_id: $chat_id, text: $text, parse_mode: "Markdown", disable_web_page_preview: true}' |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -H "Content-Type: application/json" -d @-
-
-      - name: Telegram notification - Failure
-        if: failure()
-        run: |
-          COMMIT_MSG=$(git log --format=%s -1 | tr '`' "'" | head -c 80)
-
-          MESSAGE="❌ *Fulgurant Release v${VERSION} - Failed*
-
-          Docker build or push failed
-
-          *Tag:* \`v${VERSION}\`
-          *Commit:* \`${COMMIT_SHA:0:7}\` — ${COMMIT_MSG}
-          *Author:* ${ACTOR}
-
-          [View Run](${RUN_URL})"
-
-          jq -n --arg chat_id "$TELEGRAM_CHAT_ID" --arg text "$MESSAGE" \
-            '{chat_id: $chat_id, text: $text, parse_mode: "Markdown", disable_web_page_preview: true}' |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -H "Content-Type: application/json" -d @-

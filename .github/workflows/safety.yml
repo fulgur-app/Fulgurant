@@ -8,9 +8,6 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
-  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   geiger:
@@ -39,42 +36,14 @@ jobs:
           tool: cargo-geiger
 
       - name: Run cargo-geiger
-        id: geiger
         run: |
           OUTPUT=$(cargo geiger --output-format GitHubMarkdown || true)
           echo "$OUTPUT"
 
           # Extract unsafe statistics from first-party code (Fulgurant crate)
           UNSAFE_COUNT=$(echo "$OUTPUT" | grep "^| Fulgurant " | awk -F'|' '{print $6}' | tr -d ' ' || echo "0")
-          echo "unsafe_count=$UNSAFE_COUNT" >> $GITHUB_OUTPUT
-
-      - name: Telegram notification
-        if: always()
-        env:
-          JOB_STATUS: ${{ job.status }}
-          UNSAFE_COUNT: ${{ steps.geiger.outputs.unsafe_count }}
-        run: |
           if [ -n "$UNSAFE_COUNT" ]; then
-            SAFETY_LINE="Unsafe expressions in first-party code: *${UNSAFE_COUNT}*"
+            echo "::notice title=Unsafe code audit::Unsafe expressions in first-party code: ${UNSAFE_COUNT}"
           else
-            SAFETY_LINE="Unsafe code audit failed"
+            echo "::warning title=Unsafe code audit::cargo geiger reported no result for Fulgurant"
           fi
-
-          if [ "$JOB_STATUS" = "success" ]; then
-            ICON="✅"
-            TITLE="Fulgurant Safety Audit - Passed"
-          else
-            ICON="❌"
-            TITLE="Fulgurant Safety Audit - Failed"
-          fi
-
-          MESSAGE="${ICON} *${TITLE}*
-
-          ${SAFETY_LINE}
-
-          [View Run](${RUN_URL})"
-
-          jq -n --arg chat_id "$TELEGRAM_CHAT_ID" --arg text "$MESSAGE" \
-            '{chat_id: $chat_id, text: $text, parse_mode: "Markdown", disable_web_page_preview: true}' |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -H "Content-Type: application/json" -d @-
