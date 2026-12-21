@@ -16,6 +16,9 @@ use std::sync::{Arc, atomic::AtomicBool};
 use tokio_util::sync::CancellationToken;
 use tower_sessions::{Expiry, SessionManagerLayer};
 
+/// Recommended maximum share size of the test server, small enough to exceed cheaply
+pub const TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Test application wrapper providing a configured test server with an isolated database
 ///
 /// The backend is `SQLite` in memory by default, or a private `PostgreSQL` schema when
@@ -111,6 +114,7 @@ impl TestApp {
             jwt_secret: jwt_secret.clone(),
             jwt_expiry_seconds: 900,
             max_file_size_bytes: max_file_size_bytes.clone(),
+            recommended_max_file_size_bytes: TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES,
             shutdown_token: shutdown_token.clone(),
         };
 

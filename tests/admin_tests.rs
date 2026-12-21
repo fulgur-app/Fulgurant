@@ -4,9 +4,12 @@ use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use common::{
     auth_helpers::{create_verified_user, extract_csrf_token, login, login_as_admin},
-    test_app::TestApp,
+    test_app::{TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES, TestApp},
 };
-use fulgurant::db_fetch_one;
+use fulgurant::{
+    db_fetch_one,
+    settings::{ABSOLUTE_MAX_FILE_SIZE_BYTES, SettingsRepository},
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -309,4 +312,82 @@ async fn test_create_user_invalid_email() {
 
     // create_user_from_admin uses AppError::InternalError for invalid email → 500
     response.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+// ─────────────────────────────────────────────
+// POST /admin/settings/max-file-size
+// ─────────────────────────────────────────────
+
+/// Submit the maximum share file size form as an admin and return the resulting partial
+async fn submit_max_file_size(app: &TestApp, field: &str, field_value: &str) -> String {
+    login_as_admin(&app.server, &app.pool).await;
+    let page = app.server.get("/settings").await;
+    let (name, value) = csrf_header(&extract_csrf_token(&page.text()));
+    let response = app
+        .server
+        .post("/admin/settings/max-file-size")
+        .add_header(name, value)
+        .form(&[(field, field_value)])
+        .await;
+    response.assert_status_ok();
+    response.text()
+}
+
+#[tokio::test]
+async fn test_settings_page_shows_recommended_and_absolute_max_file_size() {
+    let app = TestApp::new().await;
+    login_as_admin(&app.server, &app.pool).await;
+
+    let html = app.server.get("/settings").await.text();
+
+    assert!(html.contains("Recommended maximum: 4 MB"));
+    assert!(html.contains("Absolute maximum: 512 MB"));
+    assert!(!html.contains("above the recommended"));
+}
+
+#[tokio::test]
+async fn test_update_max_file_size_is_clamped_to_absolute_max() {
+    let app = TestApp::new().await;
+
+    submit_max_file_size(&app, "max_file_size_kb", "10485760").await;
+
+    assert_eq!(
+        *app.max_file_size_bytes.read().await,
+        Some(ABSOLUTE_MAX_FILE_SIZE_BYTES)
+    );
+    let stored = SettingsRepository::new(app.pool.clone())
+        .get_max_file_size_bytes()
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(ABSOLUTE_MAX_FILE_SIZE_BYTES));
+}
+
+#[tokio::test]
+async fn test_update_max_file_size_above_recommended_is_saved_with_warning() {
+    let app = TestApp::new().await;
+    let above_recommended = TEST_RECOMMENDED_MAX_FILE_SIZE_BYTES * 2;
+
+    let html = submit_max_file_size(
+        &app,
+        "max_file_size_kb",
+        &(above_recommended / 1024).to_string(),
+    )
+    .await;
+
+    assert!(html.contains("above the recommended 4 MB"));
+    assert_eq!(
+        *app.max_file_size_bytes.read().await,
+        Some(above_recommended)
+    );
+}
+
+#[tokio::test]
+async fn test_update_max_file_size_automatic() {
+    let app = TestApp::new().await;
+
+    let html = submit_max_file_size(&app, "automatic", "on").await;
+
+    assert!(html.contains("4096 KB (automatic)"));
+    assert!(!html.contains("above the recommended"));
+    assert_eq!(*app.max_file_size_bytes.read().await, None);
 }

@@ -89,7 +89,7 @@ pub async fn get_devices(
     };
     let device_responses: Vec<DeviceResponse> =
         devices.into_iter().map(DeviceResponse::from).collect();
-    let max_file_size_bytes = *state.max_file_size_bytes.read().await;
+    let max_file_size_bytes = Some(state.effective_max_file_size_bytes().await);
     Ok(Json(DevicesResponse {
         devices: device_responses,
         max_file_size_bytes,
@@ -112,9 +112,8 @@ pub async fn share_file(
     Json(payload): Json<ShareFilePayload>,
 ) -> Result<Json<ShareFileResponse>, (StatusCode, Json<ErrorResponse>)> {
     let file_size = payload.content.len();
-    if let Some(max_size) = *state.max_file_size_bytes.read().await
-        && file_size > max_size as usize
-    {
+    let max_size = state.effective_max_file_size_bytes().await;
+    if file_size as u64 > max_size {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(ErrorResponse {
@@ -195,10 +194,10 @@ pub async fn share_file(
 
     let create_share = CreateShare {
         source_device_id: auth_user.device_id.clone(),
-        destination_device_id: payload.device_id.clone(),
-        file_name: payload.file_name.clone(),
-        content: payload.content.clone(),
-        deduplication_hash: payload.deduplication_hash.clone(),
+        destination_device_id: payload.device_id,
+        file_name: payload.file_name,
+        content: payload.content,
+        deduplication_hash: payload.deduplication_hash,
     };
     let share = match state
         .share_repository
@@ -210,7 +209,7 @@ pub async fn share_file(
                 "Created new share {} for user {} for device {}",
                 share.id,
                 auth_user.user.id,
-                payload.device_id
+                share.destination_device_id
             );
             share
         }
@@ -675,7 +674,7 @@ pub async fn begin(
         auth_user.device_id,
         shares.len()
     );
-    let max_file_size_bytes = *state.max_file_size_bytes.read().await;
+    let max_file_size_bytes = Some(state.effective_max_file_size_bytes().await);
     Ok(Json(BeginResponse {
         device_name: auth_user.device_name,
         shares,
@@ -737,7 +736,7 @@ pub async fn begin_v2(
         auth_user.device_id,
         share_ids.len()
     );
-    let max_file_size_bytes = *state.max_file_size_bytes.read().await;
+    let max_file_size_bytes = Some(state.effective_max_file_size_bytes().await);
     Ok(Json(BeginV2Response {
         device_name: auth_user.device_name,
         share_ids,

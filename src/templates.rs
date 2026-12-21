@@ -1,7 +1,9 @@
 use crate::{
     devices::Device,
+    settings::{ABSOLUTE_MAX_FILE_SIZE_BYTES, effective_max_file_size},
     shares::DisplayShare,
     users::{DisplayUser, User},
+    utils::format_bytes,
 };
 use askama::Template;
 
@@ -76,10 +78,10 @@ pub struct IndexTemplate {
 #[template(path = "new_share.html")]
 pub struct NewShareTemplate {
     pub devices: Vec<Device>,
-    /// Server share size limit in bytes, `None` for no limit
-    pub max_file_size_bytes: Option<u64>,
+    /// Effective server share size limit in bytes
+    pub max_file_size_bytes: u64,
     /// Human-readable form of `max_file_size_bytes`
-    pub max_file_size_display: Option<String>,
+    pub max_file_size_display: String,
     pub share_validity_days: i64,
     pub user: UserContext,
     pub csrf_token: String,
@@ -216,6 +218,47 @@ pub struct RegisterStep3Template {
     pub first_name: String,
 }
 
+/// Values shown by the maximum share file size form
+pub struct MaxFileSizeContext {
+    /// Whether the recommended size applies because no explicit size is configured
+    pub is_automatic: bool,
+    /// Enforced size in KB
+    pub current_kb: u64,
+    pub recommended_kb: u64,
+    pub recommended_display: String,
+    pub absolute_kb: u64,
+    pub absolute_display: String,
+}
+
+impl MaxFileSizeContext {
+    /// Build the form values from the admin setting and the recommended size
+    ///
+    /// ### Arguments
+    /// - `configured`: The admin-configured limit in bytes, or `None` for the automatic limit
+    /// - `recommended`: The recommended maximum in bytes
+    ///
+    /// ### Returns
+    /// - `MaxFileSizeContext`: The values to render
+    pub fn new(configured: Option<u64>, recommended: u64) -> Self {
+        Self {
+            is_automatic: configured.is_none(),
+            current_kb: effective_max_file_size(configured, recommended) / 1024,
+            recommended_kb: recommended / 1024,
+            recommended_display: format_bytes(recommended),
+            absolute_kb: ABSOLUTE_MAX_FILE_SIZE_BYTES / 1024,
+            absolute_display: format_bytes(ABSOLUTE_MAX_FILE_SIZE_BYTES),
+        }
+    }
+
+    /// Check whether the enforced size is above the recommended one
+    ///
+    /// ### Returns
+    /// - `true` if large uploads may exhaust the server's memory, `false` otherwise
+    pub fn exceeds_recommended(&self) -> bool {
+        self.current_kb > self.recommended_kb
+    }
+}
+
 /// Settings page template
 #[derive(Template)]
 #[template(path = "settings.html")]
@@ -225,7 +268,7 @@ pub struct SettingsTemplate {
     pub first_name: String,
     pub last_name: String,
     pub csrf_token: String,
-    pub max_file_size_kb: Option<u64>,
+    pub max_file_size: MaxFileSizeContext,
 }
 
 /// Update name success message template
@@ -400,5 +443,5 @@ pub struct UserRowTemplate {
 #[derive(Template)]
 #[template(path = "partials/admin/max_file_size_success.html")]
 pub struct MaxFileSizeUpdateSuccessTemplate {
-    pub max_file_size_kb: Option<u64>,
+    pub max_file_size: MaxFileSizeContext,
 }

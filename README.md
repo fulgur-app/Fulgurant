@@ -167,6 +167,27 @@ CAN_REGISTER=true
 | `PUID` | `1000` | User ID for file permissions |
 | `PGID` | `1000` | Group ID for file permissions |
 
+### Maximum share size
+
+Administrators can set the maximum share size in **Settings > Server Settings**. The default is 1 MB.
+
+With **Automatic (recommended)**, Fulgurant uses 1/8 of the container's memory limit, detected at startup:
+
+| Container memory limit | Recommended maximum |
+|------------------------|---------------------|
+| 256 MB | 32 MB |
+| 512 MB (default) | 64 MB |
+| 1 GB | 128 MB |
+| 2 GB | 256 MB |
+| 4 GB or more | 512 MB |
+| No limit detected | 64 MB |
+
+You can set a higher value, up to an absolute maximum of 512 MB, but large uploads may then exhaust the server's memory. Simultaneous large uploads add up, so leave some headroom on busy servers.
+
+To raise the recommended maximum, increase `deploy.resources.limits.memory` in `docker-compose.yml` and recreate the container with `docker compose up -d`.
+
+The limit applies to the encrypted content, whose size differs from the original file. If you use a reverse proxy, make sure its own body size limit is at least 1.4 times this value (for example `client_max_body_size` in nginx, 1 MB by default).
+
 ### HTTPS and post-quantum TLS
 
 Fulgurant serves plain HTTP and relies on a reverse proxy for HTTPS, so the proxy alone decides whether API calls, SSE streams and web sessions get a post-quantum key exchange. The Fulgur client offers the hybrid `X25519MLKEM768` group first; a proxy that does not support it silently falls back to classical `X25519`, which is exposed to "harvest now, decrypt later" attacks.

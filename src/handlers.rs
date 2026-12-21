@@ -24,7 +24,7 @@ use crate::{
     errors::{AppError, JsonAppError},
     mail,
     session::{self, SessionRepository},
-    settings::SettingsRepository,
+    settings::{SettingsRepository, effective_max_file_size},
     shares::{CreateShare, DisplayShare, ShareRepository},
     templates::{self},
     users::{MAX_NAME_LEN, UserRepository},
@@ -53,12 +53,29 @@ pub struct AppState {
     pub sse_heartbeat_seconds: u64,
     pub jwt_secret: String,
     pub jwt_expiry_seconds: i64,
-    /// Maximum share file size in bytes. `None` means no limit.
+    /// Admin-configured maximum share file size in bytes. `None` means automatic,
+    /// i.e. `recommended_max_file_size_bytes`.
+    /// Enforce and advertise `effective_max_file_size_bytes()` instead of this raw value.
     /// Wrapped in Arc<`RwLock`<>> to allow live updates from the admin settings page.
     pub max_file_size_bytes: Arc<RwLock<Option<u64>>>,
+    /// Recommended maximum share file size, derived from the memory limit at startup.
+    pub recommended_max_file_size_bytes: u64,
     /// Cancelled when the server starts shutting down, so long-lived streams (SSE) can end
     /// and let graceful shutdown drain open connections.
     pub shutdown_token: CancellationToken,
+}
+
+impl AppState {
+    /// Get the share size limit to enforce, resolved from the live admin setting
+    ///
+    /// ### Returns
+    /// - `u64`: The maximum encoded share content size in bytes
+    pub async fn effective_max_file_size_bytes(&self) -> u64 {
+        effective_max_file_size(
+            *self.max_file_size_bytes.read().await,
+            self.recommended_max_file_size_bytes,
+        )
+    }
 }
 
 /// GET /healthz - Unauthenticated liveness probe for container orchestration
@@ -519,11 +536,11 @@ pub async fn get_new_share(
             AppError::InternalError(anyhow::anyhow!("Failed to generate CSRF token: {e}"))
         })?;
     let devices = state.device_repository.get_all_for_user(user_id).await?;
-    let max_file_size_bytes = *state.max_file_size_bytes.read().await;
+    let max_file_size_bytes = state.effective_max_file_size_bytes().await;
     let template = templates::NewShareTemplate {
         devices,
         max_file_size_bytes,
-        max_file_size_display: max_file_size_bytes.map(crate::utils::format_bytes),
+        max_file_size_display: crate::utils::format_bytes(max_file_size_bytes),
         share_validity_days: state.share_validity_days,
         user: templates::UserContext::from(&user),
         csrf_token,
@@ -555,9 +572,8 @@ pub async fn create_web_share(
     if request.content.is_empty() {
         return Err(AppError::ValidationError("The file is empty".to_string()).into());
     }
-    if let Some(max_size) = *state.max_file_size_bytes.read().await
-        && request.content.len() > max_size as usize
-    {
+    let max_size = state.effective_max_file_size_bytes().await;
+    if request.content.len() as u64 > max_size {
         return Err(AppError::ValidationError(format!(
             "Encrypted file ({}) exceeds the server limit of {}",
             crate::utils::format_bytes(request.content.len() as u64),
@@ -663,14 +679,16 @@ pub async fn get_settings(
             AppError::InternalError(anyhow::anyhow!("Failed to generate CSRF token: {e}"))
         })?;
     let max_file_size_bytes = *state.max_file_size_bytes.read().await;
-    let max_file_size_kb = max_file_size_bytes.map(|b| b / 1024);
     let template = templates::SettingsTemplate {
         user: templates::UserContext::from(&user),
         email: user.email,
         first_name: user.first_name,
         last_name: user.last_name,
         csrf_token,
-        max_file_size_kb,
+        max_file_size: templates::MaxFileSizeContext::new(
+            max_file_size_bytes,
+            state.recommended_max_file_size_bytes,
+        ),
     };
     Ok(Html(template.render()?))
 }

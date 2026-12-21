@@ -1,0 +1,50 @@
+{% if max_file_size.exceeds_recommended() %}
+<div role="alert" class="alert alert-warning mb-4">
+	<span>
+		The current limit is above the recommended {{ max_file_size.recommended_display }}. Large
+		uploads may exhaust the server's memory. Consider raising the container's memory limit.
+	</span>
+</div>
+{% endif %}
+<form
+	hx-post="/admin/settings/max-file-size"
+	hx-target="#max-file-size-container"
+	hx-swap="innerHTML"
+	x-data="{ automatic: {{ max_file_size.is_automatic }} }"
+>
+	<label class="label mb-1">Maximum share file size (KB)</label>
+	<div class="flex items-center gap-4">
+		<input
+			type="number"
+			name="max_file_size_kb"
+			value="{{ max_file_size.current_kb }}"
+			min="1"
+			max="{{ max_file_size.absolute_kb }}"
+			class="input input-bordered flex-1"
+			:disabled="automatic"
+		/>
+		<label class="label cursor-pointer gap-2 ml-auto">
+			<span class="label-text">Automatic (recommended)</span>
+			<input
+				type="checkbox"
+				name="automatic"
+				value="on"
+				class="checkbox"
+				x-model="automatic"
+				{% if max_file_size.is_automatic %}checked{% endif %}
+			/>
+		</label>
+	</div>
+	<ul class="text-sm text-base-content/60 mt-2">
+		<li>
+			Recommended maximum: {{ max_file_size.recommended_display }} ({{
+			max_file_size.recommended_kb }} KB), based on the memory available to the server
+		</li>
+		<li>
+			Absolute maximum: {{ max_file_size.absolute_display }} ({{ max_file_size.absolute_kb }} KB)
+		</li>
+	</ul>
+	<div class="flex justify-end w-full">
+		<button type="submit" class="btn btn-primary mt-4">Save</button>
+	</div>
+</form>
